@@ -16,8 +16,8 @@
       <h2 id="diaryStudyTitle">5일 사용 기록</h2>
       <div data-study-view aria-live="polite"></div>
     </section>
-    <details class="pds-card backup-panel">
-      <summary>계정과 전체 기록</summary>
+    <details class="pds-card backup-panel" id="diaryAccountSettings">
+      <summary>계정 설정 · 회원탈퇴</summary>
       <form class="pds-form" data-diary-action="import">
         <h3>이 브라우저의 기록 옮기기</h3>
         <p class="subtle">이 브라우저에 직접 남겨 둔 본인 기록만 옮겨주세요. 서버에 이미 해당 종류의 기록이 있으면 이관을 중단합니다.</p>
@@ -38,14 +38,15 @@
         <button class="pds-button">비밀번호 변경</button>
       </form>
       <form class="pds-form" data-diary-action="delete">
-        <h3>계정 삭제</h3>
-        <p class="subtle">계정과 서버에 저장된 다이어리·계획·5일 사용 기록을 함께 삭제합니다. 이미 내려받은 파일과 이관 전 브라우저 원본은 직접 관리할 수 있습니다.</p>
+        <h3>회원탈퇴</h3>
+        <p class="subtle">탈퇴하면 계정과 서버에 저장된 다이어리·계획·5일 사용 기록을 함께 삭제하며 복구할 수 없습니다. 이미 내려받은 파일과 이관 전 브라우저 원본은 직접 관리할 수 있습니다.</p>
         ${textField('삭제하려면 DELETE를 입력하세요', 'confirmation', 6)}
-        <button class="pds-button">계정과 서버 기록 삭제</button>
+        <button class="pds-button">회원탈퇴</button>
       </form>
     </details>
     <p class="pds-status" id="accountStatus" role="status"></p>`;
   const study = panel.querySelector('#diaryStudy');
+  const accountSettings = panel.querySelector('#diaryAccountSettings');
   const view = panel.querySelector('[data-study-view]');
   const status = panel.querySelector('#accountStatus');
   let recordsRequest = 0;
@@ -171,6 +172,11 @@
     }
   }
 
+  document.getElementById('openDiaryAccount')?.addEventListener('click', () => {
+    accountSettings.open = true;
+    accountSettings.querySelector('summary').focus({ preventScroll: true });
+    accountSettings.scrollIntoView({ block: 'start' });
+  });
   document.addEventListener('click', event => {
     if (event.target.closest('[data-open-study-records]')) document.getElementById('pdsApp').scrollIntoView({ block: 'start' });
     if (!event.target.closest('#openDiaryStudy, [data-open-diary-study]')) return;
@@ -204,7 +210,14 @@
     if (button.disabled) return;
     const values = Object.fromEntries(new FormData(form));
     const action = form.dataset.diaryAction;
-    if (action === 'delete' && (values.confirmation !== 'DELETE' || !window.confirm('계정과 서버 기록을 모두 삭제할까요?'))) return;
+    if (action === 'delete') {
+      if (values.confirmation !== 'DELETE') {
+        status.textContent = '회원탈퇴를 계속하려면 DELETE를 정확히 입력해주세요.';
+        form.elements.confirmation.focus();
+        return;
+      }
+      if (!window.confirm('회원탈퇴하면 계정과 서버 기록을 복구할 수 없어요. 탈퇴할까요?')) return;
+    }
     button.disabled = true;
     status.textContent = '처리 중이에요…';
     try {
