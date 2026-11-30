@@ -72,7 +72,13 @@
     return `<ol class="study-days">${rows.map((day, index) => {
       const label = `<strong>${index + 1}일차</strong><span>${index < 2 ? '변경 전' : '변경 후'}</span>`;
       if (!day) return `<li class="study-day">${label}<span class="subtle">기록 대기</span></li>`;
-      const sources = day.sources?.map(source => `<li><a href="#plan=${encodeURIComponent(record.plan_id)}&amp;task=${encodeURIComponent(source.task_id)}&amp;execution=${encodeURIComponent(source.id)}">${escape(source.title)}</a> · 실행 #${escape(source.id)} · ${escape(source.minutes)}분</li>`).join('');
+      const sources = day.sources?.map(source => {
+        const plan = source.plan_id ?? record.plan_id;
+        const title = escape(source.title);
+        const link = plan == null ? title
+          : `<a href="#plan=${encodeURIComponent(plan)}&amp;task=${encodeURIComponent(source.task_id)}&amp;execution=${encodeURIComponent(source.id)}">${title}</a>`;
+        return `<li>${link} · 실행 #${escape(source.id)} · ${escape(source.minutes)}분</li>`;
+      }).join('');
       return `<li class="study-day">${label}<span><time datetime="${escape(day.date)}">${escape(day.date)}</time> · ${day.value === null ? '결측' : escape(day.value) + ' ' + unit}</span>
         ${sources ? `<ul>${sources}</ul>` : ''}${day.evidence ? `<p class="subtle">${escape(day.evidence)}</p>` : ''}</li>`;
     }).join('')}</ol>`;
@@ -92,8 +98,11 @@
     try {
       const current = record === undefined ? (await cloud.read('study')).content : record;
       if (request !== recordsRequest || !summary.isConnected) return;
-      if (!current || (current.plan_id != null && String(current.plan_id) !== summary.dataset.planStudySummary)) return;
-      const scope = current.plan_id == null ? '직접 입력한 계정의 관찰 기록' : '선택한 계획의 관찰 기록';
+      if (!current) return;
+      const automatic = current.scope === 'account_executions';
+      if (!automatic && current.plan_id != null && String(current.plan_id) !== summary.dataset.planStudySummary) return;
+      const scope = automatic ? '계정의 전체 실행 기록'
+        : current.plan_id == null ? '직접 입력한 계정의 관찰 기록' : '선택한 계획의 관찰 기록';
       summary.innerHTML = `<h2>5일 실사용 집계</h2>
         <p>${escape(current.question)}</p>
         <p class="subtle">${scope} · ${escape(current.metric)} (${escape(current.unit)}) · ${current.days.length}/5일 저장</p>
@@ -112,13 +121,14 @@
 
   function renderStudy(record) {
     if (!record) {
-      view.innerHTML = `<p class="subtle">실행 노트에 오늘 한 작업을 저장하면 이 목록이 자동으로 채워져요. 첫 실행을 저장한 계획으로 5일을 관찰해요.</p>
+      view.innerHTML = `<p class="subtle">오늘 한 작업의 실행 시간을 저장하면 계획과 관계없이 이 목록에 자동으로 반영돼요.</p>
         <p><a href="#view=records" data-open-study-records>실행 기록 열기 ↗</a></p>${studyEntries(null, true)}`;
       return;
     }
     const unit = escape(record.unit), days = record.days;
     const changed = record.change;
-    const linked = record.plan_id != null;
+    const automatic = record.scope === 'account_executions';
+    const linked = !automatic && record.plan_id != null;
     const recordsUrl = linked ? `#view=records&amp;plan=${encodeURIComponent(record.plan_id)}` : '#view=records';
     const intro = `<h3>${escape(record.question)}</h3>
       <p>${escape(record.metric)} (${unit}) · ${escape(record.calculation)}</p>
@@ -129,6 +139,7 @@
       ? '<p class="subtle">3일차 작업을 시작하기 전에 계획 규칙 하나를 바꿔주세요.</p>' +
         studyForm('change', textField('새 계획 규칙 한 가지', 'rule', 500) + textField('바꾸는 이유', 'reason', 500), '규칙 변경 기록')
       : days.length === 5 ? '<p>5일 사용 기록이 완료되었어요.</p>'
+      : automatic ? '<p class="subtle">오늘 저장한 실행 기록은 계획이 달라도 같은 날짜에 합산돼요.</p>'
       : linked ? '<p class="subtle">같은 계획의 실행 노트에 작업을 저장하면 목록과 집계가 자동으로 갱신돼요.</p>'
       : studyForm('record',
         `<label class="pds-field"><span>오늘 관찰한 값 (${unit})</span><input name="value" type="number" min="0" max="999999999.9999" step="0.0001" required></label>
