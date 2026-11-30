@@ -6,6 +6,8 @@
   const plans = document.getElementById('plansWorkspace');
   const dialog = document.getElementById('loginDialog');
   const form = document.getElementById('loginForm');
+  const credentialsFields = form?.querySelector('fieldset');
+  const secondFactorFields = document.getElementById('loginSecondFactor');
   const message = document.getElementById('loginStatus');
   const coverButton = document.getElementById('openDiary');
   const logout = document.getElementById('logoutDiary');
@@ -21,6 +23,7 @@
 
   const scripts = new Map();
   let afterLogin, userId, busy = false, signingUp = false, leaving = false;
+  let pendingMfa;
 
   function load(path) {
     if (!scripts.has(path)) {
@@ -61,7 +64,7 @@
       await load('holidays.js?v=1');
       await load('app.js?v=16');
     } else {
-      await load('diary-account.js?v=7');
+      await load('diary-account.js?v=8');
       await load('pds-web.js?v=20');
     }
   }
@@ -80,14 +83,15 @@
   }
 
   function editForm(disabled) {
-    form.querySelector('fieldset').disabled = disabled;
+    credentialsFields.disabled = disabled || !!pendingMfa;
+    secondFactorFields.disabled = disabled || !pendingMfa;
     dialog.querySelector('[data-login-close]').disabled = disabled;
   }
 
   function showLogin(text = '') {
     message.textContent = text;
     if (!dialog.open) dialog.showModal();
-    if (!auth) form.querySelector('fieldset').disabled = true;
+    if (!auth) credentialsFields.disabled = true;
   }
 
   function authenticationMessage(error) {
@@ -169,7 +173,26 @@
     }
   }
 
-  async function unlock(user) {
+  async function requiredFactor() {
+    const { data, error } = await auth.mfa.getAuthenticatorAssuranceLevel();
+    if (error) throw error;
+    if (data.currentLevel === 'aal2' || data.nextLevel !== 'aal2') return null;
+    const factors = await auth.mfa.listFactors();
+    if (factors.error) throw factors.error;
+    return factors.data.totp[0] ?? null;
+  }
+
+  async function unlock(user, verified = false) {
+    const factor = verified ? null : await requiredFactor();
+    if (factor) {
+      pendingMfa = { user, id: factor.id };
+      credentialsFields.hidden = true;
+      secondFactorFields.hidden = false;
+      document.getElementById('loginTitle').textContent = '여백 2단계 인증';
+      document.getElementById('loginDescription').textContent = '인증 앱에 표시된 6자리 코드를 입력해주세요.';
+      showLogin();
+      return;
+    }
     if (fromPlans) {
       planPage.hash = location.hash;
       location.replace(planPage);
@@ -205,6 +228,10 @@
     } finally {
       busy = false;
       if (journal.hidden) coverButton.disabled = false;
+      if (pendingMfa && dialog.open) {
+        editForm(false);
+        form.elements.otp.focus();
+      }
     }
   }
 
@@ -220,13 +247,37 @@
     dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
     dialog.addEventListener('close', () => {
       form.reset();
+      pendingMfa = null;
+      credentialsFields.hidden = false;
+      secondFactorFields.hidden = true;
+      editForm(false);
       setFormMode(false);
       coverButton.focus();
     });
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (busy || !auth) return;
-      const { email, password, passwordConfirm } = form.elements;
+      const { email, password, passwordConfirm, otp } = form.elements;
+      if (pendingMfa) {
+        busy = true;
+        editForm(true);
+        try {
+          const { error } = await auth.mfa.challengeAndVerify({ factorId: pendingMfa.id, code: otp.value });
+          otp.value = '';
+          if (error) {
+            message.textContent = '인증 앱에서 최신 코드를 확인하고 다시 입력해주세요.';
+            return;
+          }
+          await unlock(pendingMfa.user, true);
+        } catch {
+          message.textContent = '인증을 마치지 못했어요. 연결을 확인하고 다시 시도해주세요.';
+        } finally {
+          busy = false;
+          editForm(false);
+          if (dialog.open) otp.focus();
+        }
+        return;
+      }
       if (signingUp && password.value !== passwordConfirm.value) {
         message.textContent = '두 비밀번호가 같도록 다시 입력해주세요.';
         passwordConfirm.focus();
@@ -259,7 +310,7 @@
       } finally {
         busy = false;
         editForm(false);
-        if (dialog.open) password.focus();
+        if (dialog.open) (pendingMfa ? otp : password).focus();
       }
     });
   }
@@ -290,7 +341,7 @@
     (async () => {
       try {
         const user = auth && await checkSession();
-        if (user) {
+        if (user && !await requiredFactor()) {
           await prepare(user);
           plans.hidden = false;
         } else {

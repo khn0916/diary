@@ -13,6 +13,7 @@ async function main() {
     create schema auth;
     create table auth.users (id uuid primary key, encrypted_password text);
     create table auth.sessions (id uuid primary key, user_id uuid references auth.users on delete cascade, created_at timestamptz default now(), not_after timestamptz);
+    create table auth.mfa_factors (user_id uuid references auth.users on delete cascade, status text, factor_type text);
     create function auth.jwt() returns jsonb language sql stable as
       $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
     create function auth.uid() returns uuid language sql stable as
@@ -25,9 +26,9 @@ async function main() {
     await db.query('insert into auth.users values ($1, $2)', [owner, 'mock-hash-' + i]);
     await db.query('insert into auth.sessions (id,user_id) values ($1,$2)', [sessions[i], owner]);
   }
-  async function asUser(i) {
+  async function asUser(i, aal = 'aal1') {
     await db.exec('reset role');
-    await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify(i == null ? {} : { sub: owners[i], session_id: sessions[i] })]);
+    await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify(i == null ? {} : { sub: owners[i], session_id: sessions[i], aal })]);
     await db.exec(i == null ? 'set role anon' : 'set role authenticated');
   }
   const rpc = (operation, kind = null, owner = null, version = null, content = null) =>
@@ -129,6 +130,11 @@ async function main() {
   assert.deepEqual(day1.days[0].sources.map(r => r.id), [22]);
   await db.exec('reset role');
   await db.exec(fs.readFileSync('supabase/migrations/20261130000000_diary_account_wide_study.sql', 'utf8'));
+  await db.exec(fs.readFileSync('supabase/migrations/20261130001000_diary_revoke_anonymous_rpc.sql', 'utf8'));
+  await db.exec(fs.readFileSync('supabase/migrations/20261130002000_diary_require_verified_mfa.sql', 'utf8'));
+  await asUser(null);
+  await rejects(rpc('get', 'journal'), '42501');
+  await rejects(study('change', {}), '42501');
   await asUser(2);
   const migrated = (await rpc('get','study')).content;
   assert.equal(migrated.scope, 'account_executions');
@@ -178,8 +184,20 @@ async function main() {
   await db.query('delete from auth.users where id=$1', [owners[2]]);
 
   await db.exec('reset role');
-  await db.query('delete from auth.sessions where id=$1',[sessions[0]]);
+  await db.query("insert into auth.mfa_factors values ($1, 'unverified', 'totp')", [owners[0]]);
   await asUser(0);
+  assert.ok((await rpc('list')).length);
+  await db.exec('reset role');
+  await db.query("update auth.mfa_factors set status='verified' where user_id=$1", [owners[0]]);
+  await asUser(0);
+  await assert.rejects(rpc('list'), error => error.code === 'PT403' && error.detail === 'diary_mfa_required');
+  await rejects(rpc('put', 'journal', owners[0], 1, {}), 'PT403');
+  await asUser(0, 'aal2');
+  assert.ok((await rpc('list')).length);
+  await rejects(rpc('get', 'journal', owners[1]), 'PT404');
+  await db.exec('reset role');
+  await db.query('delete from auth.sessions where id=$1',[sessions[0]]);
+  await asUser(0, 'aal2');
   await rejects(rpc('list'), 'PT401');
   await db.exec('reset role');
   await db.query("update auth.users set encrypted_password='new-mock-hash' where id=$1",[owners[1]]);

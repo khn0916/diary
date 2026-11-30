@@ -28,8 +28,26 @@
       </form>
       <form class="pds-form" data-diary-action="export">
         <h3>내 기록 전체 내보내기</h3>
+        <p class="subtle">개인 백업용 파일로 일기 본문과 메모가 포함돼요.</p>
         <button class="pds-button">JSON 파일 받기</button>
       </form>
+      <form class="pds-form" data-diary-action="export-study">
+        <h3>제출용 5일 집계 내보내기</h3>
+        <p class="subtle">관찰 날짜, 측정값과 집계만 담아요.</p>
+        <button class="pds-button">제출용 집계 받기</button>
+      </form>
+      <h3>2단계 인증</h3>
+      <form class="pds-form" data-diary-action="mfa-enroll">
+        <p class="subtle">인증 앱을 연결하면 이후 로그인에 앱의 6자리 코드가 필요해요.</p>
+        <button class="pds-button">인증 앱 연결</button>
+      </form>
+      <form class="pds-form" data-diary-action="mfa-verify" hidden>
+        <p class="subtle">인증 앱에서 아래 QR 코드를 스캔한 뒤 코드를 입력해주세요.</p>
+        <img width="190" height="190" alt="인증 앱 등록용 QR 코드">
+        <label class="pds-field"><span>인증 코드</span><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+        <button class="pds-button">2단계 인증 켜기</button>
+      </form>
+      <p data-mfa-status role="status"></p>
       <form class="pds-form" data-diary-action="password">
         <h3>비밀번호 변경</h3>
         <label class="pds-field"><span>현재 비밀번호</span><input type="password" name="current" autocomplete="current-password" required></label>
@@ -49,16 +67,23 @@
   const accountSettings = panel.querySelector('#diaryAccountSettings');
   const view = panel.querySelector('[data-study-view]');
   const status = panel.querySelector('#accountStatus');
+  const mfaStatus = panel.querySelector('[data-mfa-status]');
+  const mfaVerify = panel.querySelector('[data-diary-action="mfa-verify"]');
+  let pendingFactor;
   let recordsRequest = 0;
   let studyRequest = 0;
 
-  function totals(days, unit) {
+  function summarize(days) {
     const values = days.map(day => day.value).filter(value => value !== null);
-    if (!values.length) return '기록 없음';
     // Convert to four-decimal integer units before summation to avoid binary rounding drift.
     const ticks = values.reduce((sum, value) => sum + Math.round(Number(value) * 10000), 0);
-    const rounded = n => (Math.floor((n + 50) / 100) / 100).toFixed(2);
-    return `합계 ${rounded(ticks)} ${unit} · 평균 ${rounded(ticks / values.length)} ${unit} (${values.length}일)`;
+    const rounded = n => Math.floor((n + 50) / 100) / 100;
+    return { count: values.length, total: rounded(ticks), average: values.length ? rounded(ticks / values.length) : null };
+  }
+
+  function totals(days, unit) {
+    const { count, total, average } = summarize(days);
+    return count ? `합계 ${total.toFixed(2)} ${unit} · 평균 ${average.toFixed(2)} ${unit} (${count}일)` : '기록 없음';
   }
 
   function studyChange(change) {
@@ -189,14 +214,48 @@
     field.disabled = event.target.checked;
   });
 
-  function download(data) {
+  function download(data, filename = 'yeobaek-account') {
     const file = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
     const href = URL.createObjectURL(file);
     const link = document.createElement('a');
     link.href = href;
-    link.download = 'yeobaek-account-' + PDSModel.today() + '.json';
+    link.download = filename + '-' + PDSModel.today() + '.json';
     link.click();
     setTimeout(() => URL.revokeObjectURL(href), 10000);
+  }
+
+  function submissionStudy(record) {
+    const days = record.days.map((day, index) => ({
+      day: index + 1, date: day.date, value: day.value === null ? null : Number(day.value)
+    }));
+    return { format: 'yeobaek-study-summary-v1',
+      unit: record.scope === 'account_executions' || record.plan_id != null ? '분' : '측정값',
+      days, overall: summarize(days), before: summarize(days.slice(0, 2)), after: summarize(days.slice(2)) };
+  }
+
+  async function enrollMfa(form) {
+    const { mfa } = window.diaryDatabase.auth;
+    const { data, error } = await mfa.listFactors();
+    if (error) throw error;
+    if (data.totp.length) {
+      mfaStatus.textContent = '인증 앱이 이미 연결돼 있어요.';
+      return;
+    }
+    for (const factor of data.all.filter(item => item.status === 'unverified' && item.friendly_name === '여백')) {
+      const { error: cleanupError } = await mfa.unenroll({ factorId: factor.id });
+      if (cleanupError) throw cleanupError;
+    }
+    const enrollment = await mfa.enroll({ factorType: 'totp', friendlyName: '여백', issuer: '여백' });
+    if (enrollment.error) throw enrollment.error;
+    const qr = enrollment.data.totp?.qr_code;
+    if (typeof qr !== 'string' || !qr.startsWith('data:image/svg+xml;')) {
+      throw new Error('인증 앱 QR 코드를 불러오지 못했어요.');
+    }
+    pendingFactor = enrollment.data.id;
+    mfaVerify.querySelector('img').src = qr;
+    form.hidden = true;
+    mfaVerify.hidden = false;
+    mfaVerify.elements.code.focus();
   }
 
   const studyErrors = {
@@ -210,6 +269,7 @@
     if (button.disabled) return;
     const values = Object.fromEntries(new FormData(form));
     const action = form.dataset.diaryAction;
+    const feedback = action?.startsWith('mfa-') ? mfaStatus : status;
     if (action === 'delete') {
       if (values.confirmation !== 'DELETE') {
         status.textContent = '회원탈퇴를 계속하려면 DELETE를 정확히 입력해주세요.';
@@ -219,7 +279,7 @@
       if (!window.confirm('회원탈퇴하면 계정과 서버 기록을 복구할 수 없어요. 탈퇴할까요?')) return;
     }
     button.disabled = true;
-    status.textContent = '처리 중이에요…';
+    feedback.textContent = '처리 중이에요…';
     try {
       if (form.dataset.study) {
         if (form.dataset.study === 'record' && values.missing) values.value = null;
@@ -232,6 +292,25 @@
       } else if (action === 'export') {
         download({ format: 'yeobaek-account-v1', exported_at: new Date().toISOString(), records: await cloud.list() });
         status.textContent = '내 기록 전체를 JSON 파일로 내보냈어요.';
+      } else if (action === 'export-study') {
+        const { content } = await cloud.read('study');
+        if (!content?.days.length) throw new Error('내보낼 관찰 기록이 아직 없어요.');
+        download(submissionStudy(content), 'yeobaek-study-summary');
+        status.textContent = '제출용 5일 집계를 JSON 파일로 내보냈어요.';
+      } else if (action === 'mfa-enroll') {
+        mfaStatus.textContent = '';
+        await enrollMfa(form);
+      } else if (action === 'mfa-verify') {
+        if (!pendingFactor) throw new Error('인증 앱 연결을 다시 시작해주세요.');
+        const { error } = await window.diaryDatabase.auth.mfa.challengeAndVerify({
+          factorId: pendingFactor, code: values.code
+        });
+        form.reset();
+        if (error) throw error;
+        pendingFactor = null;
+        form.querySelector('img').removeAttribute('src');
+        form.hidden = true;
+        mfaStatus.textContent = '2단계 인증을 켰어요.';
       } else if (action === 'password') {
         if (values.password !== values.repeat) throw new Error('새 비밀번호 확인이 일치하지 않아요.');
         const auth = window.diaryDatabase.auth;
@@ -240,13 +319,15 @@
         form.reset();
         try { await auth.signOut({ scope: 'local' }); } catch {}
         location.replace('../index.html');
-      } else {
+      } else if (action === 'delete') {
         await cloud.deleteAccount();
         try { await window.diaryDatabase.auth.signOut({ scope: 'local' }); } catch {}
         location.replace('../index.html');
       }
     } catch (error) {
-      status.textContent = form.dataset.study && [400,409].includes(error.status) ? studyErrors[form.dataset.study] : error.message;
+      if (action === 'mfa-enroll') feedback.textContent = '인증 앱을 연결하지 못했어요. 잠시 후 다시 시도해주세요.';
+      else if (action === 'mfa-verify') feedback.textContent = '인증 앱의 최신 코드를 확인하고 다시 입력해주세요.';
+      else feedback.textContent = form.dataset.study && [400,409].includes(error.status) ? studyErrors[form.dataset.study] : error.message;
     } finally {
       button.disabled = false;
     }
