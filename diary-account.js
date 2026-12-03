@@ -165,7 +165,7 @@
       ? '<p class="subtle">3일차 작업을 시작하기 전에 계획 규칙 하나를 바꿔주세요.</p>' +
         studyForm('change', textField('새 계획 규칙 한 가지', 'rule', 500) + textField('바꾸는 이유', 'reason', 500), '규칙 변경 기록')
       : days.length === 5 ? '<p>5일 사용 기록이 완료되었어요.</p>'
-      : automatic ? '<p class="subtle">오늘 저장한 실행 기록은 계획이 달라도 같은 날짜에 합산돼요.</p>'
+      : automatic ? '<p class="subtle">같은 날짜에 완료한 실행은 계획이 달라도 한 줄에 합산돼요.</p>'
       : linked ? '<p class="subtle">같은 계획의 실행 노트에 작업을 저장하면 목록과 집계가 자동으로 갱신돼요.</p>'
       : studyForm('record',
         `<label class="pds-field"><span>오늘 관찰한 값 (${unit})</span><input name="value" type="number" min="0" max="999999999.9999" step="0.0001" required></label>

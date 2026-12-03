@@ -173,9 +173,23 @@ async function main() {
   assert.equal(day3.days[2].value, 12);
   assert.deepEqual(day3.days[2].sources.map(r => r.id), [26]);
   await db.exec('reset role');
+  await db.exec(fs.readFileSync('supabase/migrations/20261203000000_diary_study_by_completion.sql', 'utf8'));
+  await asUser(2);
+  const afterMigration = (await rpc('get', 'study')).content;
+  assert.deepEqual(afterMigration.days, day3.days);
+  assert.match(afterMigration.calculation, /당일에 완료한/);
+  const overnight = { ...run(29, 4, 11, dates.yesterday), ended_at: times.now };
+  const withOvernight = await saveObserved(7, {
+    ...observedPlans, executions: [...observedPlans.executions, overnight]
+  }, 29);
+  assert.equal(withOvernight.days.length, 3);
+  assert.equal(withOvernight.days[2].date, dates.today);
+  assert.equal(withOvernight.days[2].value, 23);
+  assert.deepEqual(withOvernight.days[2].sources.map(r => r.id), [26, 29]);
+  await db.exec('reset role');
   await db.query("delete from yeobaek_private.documents where owner_id = $1 and kind = 'study'", [owners[2]]);
   await asUser(2);
-  const fresh = await saveObserved(7, { ...ownPlans, executions: [run(27, 4, 22)] }, 27);
+  const fresh = await saveObserved(8, { ...ownPlans, executions: [run(27, 4, 22)] }, 27);
   assert.equal(fresh.scope, 'account_executions');
   assert.equal(Object.hasOwn(fresh, 'plan_id'), false);
   assert.equal(fresh.days[0].value, 22);
